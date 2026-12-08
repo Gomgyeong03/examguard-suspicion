@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ExamGuard 유출 사진 추적</title>
+<style>
+  body{margin:0;background:#0f172a;color:#e2e8f0;font:14px/1.6 "Malgun Gothic",system-ui,sans-serif}
+  main{max-width:900px;margin:0 auto;padding:16px}
+  section{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:14px;margin-bottom:14px}
+  h1{font-size:18px} h2{font-size:15px;margin:0 0 8px}
+  button,input{font:inherit;background:#111827;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:6px 12px}
+  button{cursor:pointer} button:disabled{opacity:.4;cursor:not-allowed}
+  .muted{color:#94a3b8;font-size:13px}
+  canvas{max-width:100%;max-height:75vh;display:block;margin-top:8px;cursor:crosshair}
+  #full{display:none;position:fixed;inset:0;background:#000;z-index:10;align-items:center;justify-content:center;cursor:pointer}
+  #full img{height:94vh;max-width:96vw;object-fit:contain}
+  #result{font-size:20px;font-weight:700;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <h1>ExamGuard — 유출 사진 추적 (줄 위치 워터마크)</h1>
+
+  <section>
+    <h2>1. 문제 화면 띄우기</h2>
+    <label>응시자(좌석) 번호 <input type="number" id="seat" value="5" min="1" max="300" style="width:80px"></label>
+    <button id="show">전체 화면으로 띄우기</button>
+    <div class="muted">뜬 화면을 휴대폰으로 찍으세요. 흰 문제 영역의 <b>네 모서리가 모두</b> 나오게, 되도록 정면에서 찍습니다. 화면을 클릭하면 닫힙니다.</div>
+  </section>
+
+  <section>
+    <h2>2. 찍은 사진 올리기</h2>
+    <input type="file" id="file" accept="image/jpeg,image/png">
+    <div class="muted" id="guide">사진을 고른 뒤, 흰 문제 영역의 모서리를 <b>왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래</b> 순서로 클릭하세요.</div>
+    <canvas id="cv" width="0" height="0"></canvas>
+    <p><button id="again" disabled>모서리 다시 찍기</button> <button id="go" disabled>누구인지 찾기</button></p>
+    <div id="result" role="status"></div>
+    <div class="muted" id="detail"></div>
+  </section>
+  <p class="muted">사진은 이 컴퓨터에서만 처리하며 저장하지 않습니다. 결과는 판정이 아니라 확인용 후보입니다.</p>
+</main>
+<div id="full"><img id="page" alt="워터마크가 들어간 문제 화면"></div>
+<script>
+const $ = id => document.getElementById(id);
+const who = s => `S-${1000+s} (좌석 ${s+1}번)`;
+
+$("show").onclick = () => {
+  const n = Number($("seat").value);
+  if (!Number.isInteger(n) || n < 1 || n > 300){ alert("1~300 사이 번호를 입력하세요"); return; }
+  $("page").src = "/page.png?student=" + (n-1);
+  $("full").style.display = "flex";
+};
+$("full").onclick = () => $("full").style.display = "none";
+
+const cv = $("cv"), ctx = cv.getContext("2d");
+let img = null, pts = [];
+
+function draw(){
+  ctx.drawImage(img, 0, 0, cv.width, cv.height);
+  const r = Math.max(4, cv.width/250);
+  ctx.strokeStyle = ctx.fillStyle = "#22c55e"; ctx.lineWidth = r/3;
+  ctx.beginPath();
+  pts.forEach((p,i) => i ? ctx.lineTo(p[0],p[1]) : ctx.moveTo(p[0],p[1]));
+  if (pts.length === 4) ctx.closePath();
+  ctx.stroke();
+  pts.forEach((p,i) => { ctx.beginPath(); ctx.arc(p[0],p[1],r,0,Math.PI*2); ctx.fill(); ctx.font = `${r*4}px sans-serif`; ctx.fillText(i+1, p[0]+r, p[1]-r); });
+  $("go").disabled = pts.length !== 4;
+  $("again").disabled = !pts.length;
+}
+function clearResult(){ $("result").textContent = ""; $("detail").textContent = ""; }
+
+$("file").onchange = async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  clearResult();
+  try { img = await createImageBitmap(f, { imageOrientation: "from-image" }); }
+  catch { img = null; $("result").textContent = "이 파일은 읽을 수 없습니다. JPG 또는 PNG로 올려 주세요."; return; }
+  const k = Math.min(1, 2400 / Math.max(img.width, img.height));
+  cv.width = Math.round(img.width*k); cv.height = Math.round(img.height*k);
+  pts = []; draw();
+};
+cv.onclick = e => {
+  if (!img || pts.length === 4) return;
+  const b = cv.getBoundingClientRect();
+  pts.push([(e.clientX-b.left)*cv.width/b.width, (e.clientY-b.top)*cv.height/b.height]);
+  draw();
+};
+$("again").onclick = () => { pts = []; clearResult(); draw(); };
+
+$("go").onclick = async () => {
+  $("go").disabled = true;
+  clearResult();
+  $("result").textContent = "분석 중...";
+  // 표시한 점이 섞이지 않게 원본만 다시 그려서 보낸다
+  const clean = document.createElement("canvas");
+  clean.width = cv.width; clean.height = cv.height;
+  clean.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+  const blob = await new Promise(ok => clean.toBlob(ok, "image/png"));
+  try {
+    const res = await fetch("/decode?corners=" + pts.flat().map(v => v.toFixed(1)).join(","),
+      { method:"POST", headers:{ "Content-Type":"image/png" }, body:blob });
+    if (!res.ok) throw new Error(await res.text() || res.status);
+    const { confident, top } = await res.json();
+    if (!top.length) $("result").textContent = "줄을 읽지 못했습니다. 모서리를 다시 찍거나 더 선명하게 촬영해 주세요.";
+    else {
+      $("result").textContent = confident ? `후보: ${who(top[0].s)}` : "판단 불가 — 한 명으로 좁혀지지 않습니다";
+      $("detail").textContent = "일치도 상위: " + top.map(t => `${who(t.s)} z=${t.z.toFixed(2)}`).join(" / ") + " · z 3.7 이상이고 2위와 0.8 이상 차이 날 때만 한 명으로 표시";
+    }
+  } catch (e) { $("result").textContent = "오류: " + e.message; }
+  $("go").disabled = false;
+};
+</script>
+</body>
+</html>

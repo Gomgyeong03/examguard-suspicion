@@ -54,41 +54,57 @@ svg text{fill:var(--mute);font-size:10px}
 <script>
 const D=__DATA__;
 const S=D.students,R=D.rows,C=D.cols,NS=D.snaps.length;
-let cur=NS-1,sel=null,reveal=false,done={};
+let cur=NS-1,sel=null,reveal=false,done={},live=null,liveAge=0;
 const $=id=>document.getElementById(id);
 const col=v=>v>6?'#d6342b':v>3?'#ff9a4d':v>0?'#ffd98a':'#e6e9ef';
-const band=v=>v>3?['우선 확인','t-hi']:v>0?['주의','t-mid']:['정상 범위','t-ok'];
+const band=v=>v>6?['우선 확인','t-hi']:v>3?['확인 권장','t-hi']:v>0?['주의','t-mid']:['정상 범위','t-ok'];
 const lab=s=>'S-'+s.id+' ('+(s.seat[0]+1)+'행 '+(s.seat[1]+1)+'열)';
-function sc(s,k){return s.llr[k]}
+const isLive=s=>live!==null&&S[live.seat]===s;
+// 웹캠 시연이 연결된 좌석은 경과 슬라이더와 관계없이 지금 값을 쓴다
+function sc(s,k){return isLive(s)?live.total:s.llr[k]}
+const esc=v=>String(v).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 function drawMap(){let h='';const cw=32,ch=28;
  for(let i=0;i<S.length;i++){const s=S[i],x=20+s.seat[1]*cw,y=14+s.seat[0]*ch;
-  const st=done[i];const sw=i===sel?3:st?2.5:0.5;const stroke=i===sel?'#2456d6':st?'#222':'#9aa3b2';
+  const st=done[i],lv=isLive(s);const sw=i===sel||lv?3:st?2.5:0.5;const stroke=i===sel||lv?'#2456d6':st?'#222':'#9aa3b2';
   h+=`<g data-i="${i}" style="cursor:pointer"><rect x="${x}" y="${y}" width="${cw-4}" height="${ch-4}" rx="4" fill="${col(sc(s,cur))}" stroke="${stroke}" stroke-width="${sw}"/>`;
-  if(reveal&&s.cheat)h+=`<text x="${x+(cw-4)/2}" y="${y+16}" text-anchor="middle" style="fill:#111;font-size:12px;font-weight:700">★</text>`;
+  if(lv)h+=`<text x="${x+(cw-4)/2}" y="${y+16}" text-anchor="middle" style="fill:#111;font-size:11px;font-weight:700">실</text>`;
+  if(reveal&&s.cheat&&!lv)h+=`<text x="${x+(cw-4)/2}" y="${y+16}" text-anchor="middle" style="fill:#111;font-size:12px;font-weight:700">★</text>`;
   if(st)h+=`<text x="${x+(cw-4)/2}" y="${y+16}" text-anchor="middle" style="fill:#111;font-size:11px">${st==='confirm'?'확':st==='clear'?'정':'보'}</text>`;
   h+='</g>';}
  $('map').innerHTML=h;
  $('map').querySelectorAll('g').forEach(g=>g.onclick=()=>pick(+g.dataset.i));}
-function drawRank(){const idx=S.map((s,i)=>i).sort((a,b)=>sc(S[b],cur)-sc(S[a],cur)).slice(0,12);
+function drawRank(){const all=S.map((s,i)=>i).sort((a,b)=>sc(S[b],cur)-sc(S[a],cur)),idx=all.slice(0,12);
+ if(live&&!idx.includes(live.seat))idx.push(live.seat); // 순위 밖이어도 실시간 좌석은 보여 준다
  let h='<tr><th>#</th><th>응시자</th><th>점수(LLR)</th><th></th><th>상태</th></tr>';
  idx.forEach((i,r)=>{const s=S[i],v=sc(s,cur),b=band(v);const w=Math.max(2,Math.min(100,(v+6)/16*100));
-  h+=`<tr class="row ${i===sel?'sel':''}" data-i="${i}"><td>${r+1}</td><td>${lab(s)}${reveal&&s.cheat?' ★':''}</td><td class="mono">${v.toFixed(1)}</td><td><div class="bar"><b style="width:${w}%;background:${col(v)}"></b></div></td><td><span class="tag ${b[1]}">${b[0]}</span>${done[i]?' <span class="small">'+({confirm:'현장 확인',clear:'이상 없음',keep:'증거 보존'}[done[i]])+'</span>':''}</td></tr>`});
+  h+=`<tr class="row ${i===sel?'sel':''}" data-i="${i}"><td>${all.indexOf(i)+1}</td><td>${lab(s)}${isLive(s)?' <span class="tag t-mid">실시간</span>':reveal&&s.cheat?' ★':''}</td><td class="mono">${v.toFixed(1)}</td><td><div class="bar"><b style="width:${w}%;background:${col(v)}"></b></div></td><td><span class="tag ${b[1]}">${b[0]}</span>${done[i]?' <span class="small">'+({confirm:'현장 확인',clear:'이상 없음',keep:'증거 보존'}[done[i]])+'</span>':''}</td></tr>`});
  $('rank').innerHTML=h;$('rank').querySelectorAll('tr.row').forEach(t=>t.onclick=()=>pick(+t.dataset.i));}
 function spark(s){const W=300,H=70,P=14;const xs=k=>P+k*(W-2*P)/(NS-1);const lo=-8,hi=10;const ys=v=>H-8-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(H-16);
  let p='M';s.llr.forEach((v,k)=>{p+=(k?'L':'')+xs(k).toFixed(1)+' '+ys(v).toFixed(1)});
  return `<svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${P}" x2="${W-P}" y1="${ys(0)}" y2="${ys(0)}" stroke="#c9a" stroke-dasharray="3 3"/><text x="${W-P}" y="${ys(0)-3}" text-anchor="end">LLR 0</text><path d="${p}" fill="none" stroke="#2456d6" stroke-width="2"/><circle cx="${xs(cur)}" cy="${ys(s.llr[cur])}" r="4" fill="#2456d6"/><text x="${P}" y="${H-1}">0분</text><text x="${W-P}" y="${H-1}" text-anchor="end">90분</text></svg>`;}
-function detail(){if(sel===null)return;const s=S[sel],v=sc(s,cur),b=band(v),parts=s.parts[cur],T=D.snaps[cur];
- let bars='';D.types.forEach((n,q)=>{const x=parts[q];if(Math.abs(x)<0.05)return;const w=Math.min(100,Math.abs(x)/8*100);
-  bars+=`<div style="display:flex;align-items:center;gap:8px;margin:2px 0"><span style="width:150px;font-size:12.5px">${n}</span><div class="bar" style="flex:1"><b style="width:${w}%;background:${x>0?'#d6342b':'#2f7d4f'}"></b></div><span class="mono" style="width:44px;text-align:right">${x>0?'+':''}${x.toFixed(1)}</span></div>`});
+const actions=()=>`<div class="act"><button data-a="confirm">현장 확인 필요</button><button data-a="clear">이상 없음</button><button data-a="keep">증거 보존·사후 조사</button><button data-a="undo">처리 취소</button></div>
+ <div class="small" style="margin-top:6px">이 화면은 판정을 내리지 않습니다. 버튼은 감독관의 처리 기록만 남깁니다(데모에서는 브라우저 메모리에만 저장).</div>`;
+function bindActions(){$('detail').querySelectorAll('button').forEach(bt=>bt.onclick=()=>{if(bt.dataset.a==='undo')delete done[sel];else done[sel]=bt.dataset.a;render()});}
+function partBar(n,x){const w=Math.min(100,Math.abs(x)/8*100);
+ return `<div style="display:flex;align-items:center;gap:8px;margin:2px 0"><span style="width:150px;font-size:12.5px">${esc(n)}</span><div class="bar" style="flex:1"><b style="width:${w}%;background:${x>0?'#d6342b':'#2f7d4f'}"></b></div><span class="mono" style="width:44px;text-align:right">${x>0?'+':''}${x.toFixed(1)}</span></div>`}
+function liveDetail(s){const v=live.total,b=band(v);
+ const bars=live.parts.map(p=>partBar(p[0],p[1])).join('');
+ const ev=live.events.map(e=>`<div><span class="mono">${esc(e[0])}</span> · ${esc(e[1])} <span class="small">(기여 +${e[2].toFixed(1)})</span></div>`).join('')||'<div class="small">두드러진 개별 사건 없음</div>';
+ $('detail').innerHTML=`<h2>${lab(s)} <span class="tag ${b[1]}">${b[0]}</span> <span class="tag t-mid">실시간 웹캠 시연</span></h2>
+ <div class="small">현재 점수 <b class="mono">${v.toFixed(1)}</b> (LLR, 확률 아님) · ${liveAge>3?'마지막 수신 '+liveAge+'초 전':'수신 중'}</div>
+ <div style="margin:6px 0 2px"><b>점수 구성</b> <span class="small">(상한 적용 후, 빨강=의심 방향)</span></div>${bars}
+ <div style="margin:8px 0 2px"><b>근거 사건</b> <span class="small">(최근 12건, 최신순)</span></div><div class="ev">${ev}</div>${actions()}`;
+ bindActions();}
+function detail(){if(sel===null)return;if(isLive(S[sel]))return liveDetail(S[sel]);const s=S[sel],v=sc(s,cur),b=band(v),parts=s.parts[cur],T=D.snaps[cur];
+ let bars='';D.types.forEach((n,q)=>{if(Math.abs(parts[q])>=0.05)bars+=partBar(n,parts[q])});
  let ev='';s.ev.filter(e=>e[0]<=T).forEach(e=>{const ti=D.keys.indexOf(e[1]);const nm=ti>=0?D.types[ti]:e[1];ev+=`<div><span class="mono">${e[0]}분</span> · ${nm} <span class="small">(기여 +${e[3].toFixed(1)}${e[1]==='BLE'?', 좌석 귀속 확률 '+Math.round(e[2]*100)+'%':''})</span></div>`});
  if(!ev)ev='<div class="small">두드러진 개별 사건 없음</div>';
  $('detail').innerHTML=`<h2>${lab(s)} <span class="tag ${b[1]}">${b[0]}</span>${reveal?(s.cheat?' <span class="tag t-hi">데모 정답: 부정행위자</span>':' <span class="tag t-ok">데모 정답: 정상</span>'):''}</h2>
  <div class="small">경과 ${T}분 기준 · 점수 <b class="mono">${v.toFixed(1)}</b> (LLR, 확률 아님)</div>${spark(s)}
  <div style="margin:6px 0 2px"><b>점수 구성</b> <span class="small">(상한 적용 후, 빨강=의심 방향)</span></div>${bars}
  <div style="margin:8px 0 2px"><b>근거 사건</b> <span class="small">(유형별로 기여가 큰 최대 12건, 시간순)</span></div><div class="ev">${ev}</div>
- <div class="act"><button data-a="confirm">현장 확인 필요</button><button data-a="clear">이상 없음</button><button data-a="keep">증거 보존·사후 조사</button><button data-a="undo">처리 취소</button></div>
- <div class="small" style="margin-top:6px">이 화면은 판정을 내리지 않습니다. 버튼은 감독관의 처리 기록만 남깁니다(데모에서는 브라우저 메모리에만 저장).</div>`;
- $('detail').querySelectorAll('button').forEach(bt=>bt.onclick=()=>{if(bt.dataset.a==='undo')delete done[sel];else done[sel]=bt.dataset.a;render()});}
+ ${actions()}`;
+ bindActions();}
 function leak(){const L=D.leak;$('leakimg').src=L.img;
  const t=L.cand[0],t2=L.cand[1];const st=S[t.s];
  $('leaktxt').innerHTML=`<div class="small">촬영 모의: ${L.lines}줄 사진, 배율 ${L.scale}(촬영px/화면px), 줄 이동 ${L.shift}px</div>
@@ -102,4 +118,16 @@ function render(){$('tl').textContent=D.snaps[cur]+'분';drawMap();drawRank();de
 $('sl').oninput=e=>{cur=+e.target.value;render()};
 $('truth').onclick=e=>{reveal=!reveal;e.target.classList.toggle('on',reveal);render()};
 leak();render();
+// python ble_scan.py 의 /dashboard 로 열었을 때만 웹캠 시연 값을 받는다
+let lastLive='';
+async function pollLive(){
+ try{const r=await (await fetch('/live',{cache:'no-store'})).json();
+  const key=JSON.stringify([r.live,r.age>3?r.age:0]);
+  if(key!==lastLive){const first=!live&&r.live;lastLive=key;live=r.live;liveAge=r.age||0;
+   if(first&&sel===null)sel=live.seat;
+   if(live===null&&sel!==null)$('detail').innerHTML='';
+   render();}
+ }catch{}
+ setTimeout(pollLive,1000);}
+if(location.protocol!=='file:')pollLive();
 </script></body></html>
