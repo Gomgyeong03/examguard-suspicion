@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ExamGuard 웹캠 실시간 시연</title>
+<style>
+  :root{
+    --bg:#0f172a; --panel:#1e293b; --panel2:#111827; --text:#e2e8f0; --muted:#94a3b8;
+    --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; --accent:#38bdf8; --line:#334155;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Malgun Gothic",system-ui,sans-serif;}
+  header{padding:14px 18px;border-bottom:1px solid var(--line);}
+  header h1{margin:0 0 4px;font-size:18px;}
+  .banner{background:#3f2d12;border:1px solid var(--warn);color:#fde68a;padding:8px 12px;border-radius:8px;font-size:13px;margin-top:8px;}
+  main{display:grid;grid-template-columns:1.1fr 1fr;gap:16px;padding:16px;max-width:1280px;margin:0 auto;}
+  @media (max-width:880px){ main{grid-template-columns:1fr;} }
+  section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;}
+  .video-wrap{position:relative;width:100%;aspect-ratio:4/3;background:#000;border-radius:10px;overflow:hidden;}
+  video,canvas{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1);}
+  canvas{pointer-events:none;}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;}
+  button, select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font-size:13px;cursor:pointer;}
+  button:disabled{opacity:.4;cursor:not-allowed;}
+  button.primary{background:#0ea5e9;border-color:#0ea5e9;color:#04202b;font-weight:600;}
+  #btnBle.on{background:var(--warn);border-color:var(--warn);color:#2a1a02;font-weight:600;}
+  .badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
+  .badge{padding:5px 10px;border-radius:999px;background:var(--panel2);color:var(--muted);font-size:12px;border:1px solid var(--line);}
+  .badge.on{background:var(--bad);color:#fff;border-color:var(--bad);}
+  .timerline{margin-top:8px;font-size:12px;color:var(--muted);}
+  #statusText{font-size:12px;color:var(--muted);margin-top:8px;min-height:16px;}
+  .total{display:flex;align-items:baseline;gap:14px;padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px;}
+  .prob{font-size:34px;font-weight:700;}
+  .prob.low{color:var(--ok);} .prob.mid{color:var(--warn);} .prob.high{color:var(--bad);}
+  .llr{font-size:13px;color:var(--muted);}
+  .sig-row{margin-bottom:10px;}
+  .sig-row .label{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:3px;}
+  .sig-row .track{position:relative;height:10px;background:var(--panel2);border-radius:6px;overflow:hidden;border:1px solid var(--line);}
+  .sig-row .zero{position:absolute;top:0;bottom:0;width:1px;background:var(--line);}
+  .sig-row .fill{position:absolute;top:0;bottom:0;background:var(--accent);}
+  .sig-row .fill.neg{background:#64748b;}
+  .sig-row .fill.capped{background:var(--bad);}
+  table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px;}
+  th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);}
+  th{color:var(--muted);font-weight:500;}
+  tbody{display:block;max-height:220px;overflow-y:auto;}
+  thead,tbody tr{display:table;width:100%;table-layout:fixed;}
+  details{margin-top:10px;font-size:12px;color:var(--muted);}
+  details table td,details table th{font-size:11px;}
+  .assume{color:var(--warn);}
+</style>
+</head>
+<body>
+<header>
+  <h1>ExamGuard — 웹캠 실시간 시연 (프로토타입)</h1>
+  <div class="banner">
+    ⚠️ handoff.md 1번 항목 구현: 고개 이탈 / 손-얼굴 접촉 / 자리 이탈(얼굴 소실) / 얼굴 2개 이상 감지 + 모의 BLE 버튼.
+    점수식은 ScoreEngine.java를 그대로 JS로 옮겼습니다. 모든 신호 확률(p1,p0)·상한값은 가정값이며 실측 전입니다 — 자동 판정이 아니라 감독관 확인용 순위입니다.
+    카메라 영상은 서버로 전송되지 않고 이 브라우저 안에서만 처리됩니다.
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="video-wrap">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <div class="controls">
+      <button id="btnStart" class="primary">카메라 시작</button>
+      <button id="btnStop" disabled>정지</button>
+      <select id="windowSel">
+        <option value="60000" selected>창 길이: 1분(설계값)</option>
+        <option value="15000">창 길이: 15초(데모)</option>
+        <option value="5000">창 길이: 5초(데모)</option>
+      </select>
+      <button id="btnBle">모의 BLE 글래스 광고: 꺼짐</button>
+      <button id="btnReset">점수 초기화</button>
+    </div>
+    <div class="badges">
+      <span id="badgeGAZE" class="badge">고개 이탈</span>
+      <span id="badgeTOUCH" class="badge">손-얼굴 접촉</span>
+      <span id="badgeSEAT" class="badge">자리 이탈</span>
+      <span id="badgeMULTI" class="badge">얼굴 2개 이상</span>
+    </div>
+    <div class="timerline">다음 집계까지: <span id="timerText">-</span></div>
+    <div id="statusText">카메라 시작을 누르면 모델을 불러옵니다 (최초 1회, 인터넷 필요).</div>
+  </section>
+
+  <section>
+    <div class="total">
+      <div id="probText" class="prob low">0.0%</div>
+      <div class="llr">누적 LLR = <span id="llrText">0.00</span> (사전 로그오즈 ln(0.02/0.98) 포함)</div>
+    </div>
+    <div id="bars"></div>
+    <h3 style="margin:14px 0 4px;font-size:14px;">근거 사건 로그 (x≥0.3 &amp; Δ&gt;0, ScoreEngine과 동일 조건)</h3>
+    <table>
+      <thead><tr><th style="width:70px;">시간</th><th>신호</th><th style="width:40px;">x</th><th style="width:70px;">Δ(LLR)</th></tr></thead>
+      <tbody id="evidenceBody"></tbody>
+    </table>
+    <details>
+      <summary>신호별 가정값(p1, p0, 상한) 보기</summary>
+      <table id="assumeTable"></table>
+    </details>
+  </section>
+</main>
+
+<script type="module">
+const MP_VERSION = "0.10.14";
+const { FaceLandmarker, HandLandmarker, FilesetResolver } =
+  await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`);
+
+// ---- ScoreEngine.java를 그대로 옮긴 점수식 ----
+const PRIOR = 0.02;
+const GROUP_CAPS = { CAM: 8, BLE: Infinity };
+const SIGNALS = {
+  GAZE:  { label:"고개 이탈(시선)",       p1:0.20, p0:0.10,  capPos:4, capNeg:2, group:"CAM", note:"ScoreEngine.GAZE 값 재사용" },
+  TOUCH: { label:"손-얼굴 접촉",          p1:0.10, p0:0.008, capPos:5, capNeg:2, group:"CAM", note:"ScoreEngine.TEMPLE 값 재사용" },
+  SEAT:  { label:"자리 이탈(얼굴 소실)",  p1:0.15, p0:0.02,  capPos:5, capNeg:2, group:"CAM", note:"신규 가정값(미검증)" },
+  MULTI: { label:"얼굴 2개 이상 감지",    p1:0.08, p0:0.003, capPos:4, capNeg:1, group:"CAM", note:"신규 가정값(미검증)" },
+  BLE:   { label:"BLE 글래스 광고(모의)", p1:0.50, p0:0.010, capPos:6, capNeg:3, group:"BLE", note:"ScoreEngine.BLE 값 재사용, 버튼으로 수동 토글" },
+};
+const raw = Object.fromEntries(Object.keys(SIGNALS).map(k => [k, 0]));
+
+function clip(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+function delta(x, p1, p0){ return x*Math.log(p1/p0) + (1-x)*Math.log((1-p1)/(1-p0)); }
+function sigmoid(z){ return 1/(1+Math.exp(-z)); }
+
+function computeScore(){
+  const capped = {};
+  for (const k in SIGNALS) capped[k] = clip(raw[k], -SIGNALS[k].capNeg, SIGNALS[k].capPos);
+  const groupSum = {};
+  for (const k in SIGNALS){ const g = SIGNALS[k].group; groupSum[g] = (groupSum[g]||0) + capped[k]; }
+  for (const g in groupSum){
+    const cap = GROUP_CAPS[g];
+    if (isFinite(cap) && groupSum[g] > cap && groupSum[g] > 0){
+      const f = cap / groupSum[g];
+      for (const k in SIGNALS) if (SIGNALS[k].group === g) capped[k] *= f;
+    }
+  }
+  let total = Math.log(PRIOR/(1-PRIOR));
+  for (const k in capped) total += capped[k];
+  return { total, prob: sigmoid(total), capped };
+}
+
+// ---- UI 초기 구성 ----
+const barsEl = document.getElementById("bars");
+const barEls = {};
+for (const k in SIGNALS){
+  const s = SIGNALS[k];
+  const row = document.createElement("div"); row.className = "sig-row";
+  row.innerHTML = `<div class="label"><span>${s.label}</span><span id="val_${k}">0.00</span></div>
+    <div class="track"><div class="zero" id="zero_${k}"></div><div class="fill" id="fill_${k}"></div></div>`;
+  barsEl.appendChild(row);
+  barEls[k] = { fill: row.querySelector(`#fill_${k}`), zero: row.querySelector(`#zero_${k}`), val: row.querySelector(`#val_${k}`) };
+}
+const assumeTable = document.getElementById("assumeTable");
+assumeTable.innerHTML = "<tr><th>신호</th><th>p1</th><th>p0</th><th>상한(+/-)</th><th>비고</th></tr>" +
+  Object.entries(SIGNALS).map(([k,s]) =>
+    `<tr><td>${s.label}</td><td>${s.p1}</td><td>${s.p0}</td><td>${s.capPos}/${s.capNeg}</td><td class="assume">${s.note}</td></tr>`
+  ).join("");
+
+function renderBars(){
+  const { capped } = computeScore();
+  for (const k in SIGNALS){
+    const s = SIGNALS[k];
+    const span = s.capPos + s.capNeg;
+    const zeroPct = (s.capNeg/span)*100;
+    const valPct = ((clip(raw[k], -s.capNeg, s.capPos) + s.capNeg)/span)*100;
+    const el = barEls[k];
+    el.zero.style.left = zeroPct + "%";
+    const isCapped = raw[k] >= s.capPos || raw[k] <= -s.capNeg;
+    if (valPct >= zeroPct){ el.fill.style.left = zeroPct+"%"; el.fill.style.width = (valPct-zeroPct)+"%"; el.fill.className = "fill" + (isCapped?" capped":""); }
+    else { el.fill.style.left = valPct+"%"; el.fill.style.width = (zeroPct-valPct)+"%"; el.fill.className = "fill neg"; }
+    el.val.textContent = `raw=${raw[k].toFixed(2)}${isCapped?" (상한 도달)":""}`;
+  }
+}
+
+function renderTotal(){
+  const { total, prob } = computeScore();
+  const p = document.getElementById("probText");
+  p.textContent = (prob*100).toFixed(1) + "%";
+  p.className = "prob " + (prob < 0.3 ? "low" : prob < 0.7 ? "mid" : "high");
+  document.getElementById("llrText").textContent = total.toFixed(2);
+}
+
+const evidenceBody = document.getElementById("evidenceBody");
+function logEvidence(key, x, d){
+  const tr = document.createElement("tr");
+  const t = new Date().toLocaleTimeString("ko-KR", { hour12:false });
+  tr.innerHTML = `<td>${t}</td><td>${SIGNALS[key].label}</td><td>${x}</td><td>+${d.toFixed(2)}</td>`;
+  evidenceBody.prepend(tr);
+  while (evidenceBody.rows.length > 300) evidenceBody.deleteRow(-1);
+}
+
+// ---- 창(윈도) 집계 ----
+let windowFlags = { GAZE:false, TOUCH:false, SEAT:false, MULTI:false };
+let bleOn = false;
+let currentWindowMs = 60000;
+let windowEndAt = performance.now() + currentWindowMs;
+let commitTimer = null;
+
+function commitWindow(){
+  for (const k in SIGNALS){
+    const x = k === "BLE" ? (bleOn ? 1 : 0) : (windowFlags[k] ? 1 : 0);
+    const d = delta(x, SIGNALS[k].p1, SIGNALS[k].p0);
+    raw[k] += d;
+    if (x >= 0.3 && d > 0) logEvidence(k, x, d);
+  }
+  windowFlags = { GAZE:false, TOUCH:false, SEAT:false, MULTI:false };
+  for (const k of ["GAZE","TOUCH","SEAT","MULTI"]) document.getElementById("badge"+k).classList.remove("on");
+  windowEndAt = performance.now() + currentWindowMs;
+  renderBars(); renderTotal();
+}
+
+function restartWindowTimer(ms){
+  currentWindowMs = ms;
+  if (commitTimer) clearInterval(commitTimer);
+  windowEndAt = performance.now() + ms;
+  commitTimer = setInterval(commitWindow, ms);
+}
+setInterval(() => {
+  const remain = Math.max(0, Math.ceil((windowEndAt - performance.now())/1000));
+  document.getElementById("timerText").textContent = remain + "초";
+}, 250);
+
+document.getElementById("windowSel").addEventListener("change", e => restartWindowTimer(Number(e.target.value)));
+document.getElementById("btnBle").addEventListener("click", () => {
+  bleOn = !bleOn;
+  const b = document.getElementById("btnBle");
+  b.textContent = "모의 BLE 글래스 광고: " + (bleOn ? "켜짐" : "꺼짐");
+  b.classList.toggle("on", bleOn);
+});
+document.getElementById("btnReset").addEventListener("click", () => {
+  for (const k in raw) raw[k] = 0;
+  evidenceBody.innerHTML = "";
+  renderBars(); renderTotal();
+});
+
+// ---- MediaPipe 설정 ----
+const video = document.getElementById("video");
+const canvas = document.getElementById("overlay");
+const ctx = canvas.getContext("2d");
+const statusText = document.getElementById("statusText");
+
+let faceLandmarker, handLandmarker, running = false, rafId = null;
+let lastFrameTs = 0;
+let gazeAwayMs = 0, touchMs = 0, noFaceMs = 0, multiMs = 0;
+const TH = { gazeDeg: 28, gazeSustainMs: 1500, touchSustainMs: 700, seatSustainMs: 3000, multiSustainMs: 500 };
+
+async function createWithFallback(Cls, opts){
+  try { return await Cls.createFromOptions(visionFileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: "GPU" } }); }
+  catch (e) { return await Cls.createFromOptions(visionFileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: "CPU" } }); }
+}
+
+let visionFileset = null;
+async function ensureModels(){
+  if (faceLandmarker && handLandmarker) return;
+  statusText.textContent = "모델 불러오는 중... (최초 1회)";
+  visionFileset = await FilesetResolver.forVisionTasks(
+    `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`
+  );
+  faceLandmarker = await createWithFallback(FaceLandmarker, {
+    baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task" },
+    outputFacialTransformationMatrixes: true,
+    runningMode: "VIDEO",
+    numFaces: 2,
+  });
+  handLandmarker = await createWithFallback(HandLandmarker, {
+    baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" },
+    runningMode: "VIDEO",
+    numHands: 2,
+  });
+  statusText.textContent = "모델 로딩 완료.";
+}
+
+function faceBBox(lm){
+  let minX=1,minY=1,maxX=0,maxY=0;
+  for (const p of lm){ if(p.x<minX)minX=p.x; if(p.x>maxX)maxX=p.x; if(p.y<minY)minY=p.y; if(p.y>maxY)maxY=p.y; }
+  return { minX, minY, maxX, maxY };
+}
+function expandBBox(b, fx, fy){
+  const w = b.maxX-b.minX, h = b.maxY-b.minY;
+  return { minX: b.minX-w*fx, maxX: b.maxX+w*fx, minY: b.minY-h*fy, maxY: b.maxY+h*fy };
+}
+function pointInBBox(x,y,b){ return x>=b.minX && x<=b.maxX && y>=b.minY && y<=b.maxY; }
+function pickPrimaryFaceIndex(faceLandmarks){
+  let best=-1, bestArea=-1;
+  for (let i=0;i<faceLandmarks.length;i++){
+    const b = faceBBox(faceLandmarks[i]);
+    const area = (b.maxX-b.minX)*(b.maxY-b.minY);
+    if (area > bestArea){ bestArea = area; best = i; }
+  }
+  return best;
+}
+// ZYX 오일러 분해로 얼굴 회전행렬에서 좌우(yaw)만 근사 추출 (임계값 기반 데모용, 정밀 측정용 아님)
+function yawDegFromMatrix(m){
+  const r20=m[8], r21=m[9], r22=m[10];
+  const yaw = Math.atan2(-r20, Math.sqrt(r21*r21 + r22*r22));
+  return yaw*180/Math.PI;
+}
+
+function processFrame(faceRes, handRes, dt){
+  const faces = faceRes.faceLandmarks || [];
+  if (faces.length === 0){
+    noFaceMs += dt; gazeAwayMs = 0;
+  } else {
+    noFaceMs = 0;
+    const idx = pickPrimaryFaceIndex(faces);
+    const mats = faceRes.facialTransformationMatrixes;
+    if (mats && mats[idx]){
+      const yaw = yawDegFromMatrix(mats[idx].data);
+      if (Math.abs(yaw) > TH.gazeDeg) gazeAwayMs += dt; else gazeAwayMs = Math.max(0, gazeAwayMs - dt*2);
+    }
+    const hands = (handRes && handRes.landmarks) || [];
+    if (hands.length){
+      const fb = expandBBox(faceBBox(faces[idx]), 0.35, 0.45);
+      let contact = false;
+      outer: for (const hand of hands){
+        for (const pi of [0,4,8,12,16,20]){
+          const p = hand[pi];
+          if (p && pointInBBox(p.x, p.y, fb)){ contact = true; break outer; }
+        }
+      }
+      touchMs = contact ? touchMs + dt : Math.max(0, touchMs - dt*2);
+    } else {
+      touchMs = Math.max(0, touchMs - dt*2);
+    }
+  }
+  multiMs = faces.length >= 2 ? multiMs + dt : 0;
+
+  if (noFaceMs >= TH.seatSustainMs) setFlag("SEAT");
+  if (gazeAwayMs >= TH.gazeSustainMs) setFlag("GAZE");
+  if (touchMs >= TH.touchSustainMs) setFlag("TOUCH");
+  if (multiMs >= TH.multiSustainMs) setFlag("MULTI");
+
+  draw(faces, (handRes && handRes.landmarks) || [], faces.length ? pickPrimaryFaceIndex(faces) : -1);
+}
+
+function setFlag(key){
+  if (!windowFlags[key]){
+    windowFlags[key] = true;
+    document.getElementById("badge"+key).classList.add("on");
+  }
+}
+
+function draw(faces, hands, primaryIdx){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  faces.forEach((lm, i) => {
+    const b = faceBBox(lm);
+    ctx.strokeStyle = i === primaryIdx ? "#4ade80" : "#f59e0b";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(b.minX*canvas.width, b.minY*canvas.height, (b.maxX-b.minX)*canvas.width, (b.maxY-b.minY)*canvas.height);
+  });
+  ctx.fillStyle = "#38bdf8";
+  hands.forEach(hand => hand.forEach(p => {
+    ctx.beginPath(); ctx.arc(p.x*canvas.width, p.y*canvas.height, 3, 0, Math.PI*2); ctx.fill();
+  }));
+}
+
+async function loop(){
+  if (!running) return;
+  const now = performance.now();
+  const dt = lastFrameTs ? (now - lastFrameTs) : 0;
+  lastFrameTs = now;
+  try {
+    const faceRes = faceLandmarker.detectForVideo(video, now);
+    const handRes = handLandmarker.detectForVideo(video, now);
+    processFrame(faceRes, handRes, dt);
+  } catch (e) { /* 모델 추론 중 일시 오류는 다음 프레임에서 재시도 */ }
+  rafId = requestAnimationFrame(loop);
+}
+
+document.getElementById("btnStart").addEventListener("click", async () => {
+  const btnStart = document.getElementById("btnStart"), btnStop = document.getElementById("btnStop");
+  btnStart.disabled = true;
+  try {
+    await ensureModels();
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width:640, height:480, facingMode:"user" } });
+    video.srcObject = stream;
+    await video.play();
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    running = true; lastFrameTs = 0;
+    restartWindowTimer(Number(document.getElementById("windowSel").value));
+    renderBars(); renderTotal();
+    rafId = requestAnimationFrame(loop);
+    btnStop.disabled = false;
+    statusText.textContent = "실행 중.";
+  } catch (e) {
+    statusText.textContent = "오류: " + e.message + " (카메라 권한, 또는 storage.googleapis.com / cdn.jsdelivr.net 접근 가능 여부를 확인하세요. file://로 열었다면 로컬 서버로 다시 열어보세요.)";
+    btnStart.disabled = false;
+  }
+});
+
+document.getElementById("btnStop").addEventListener("click", () => {
+  running = false;
+  if (rafId) cancelAnimationFrame(rafId);
+  if (commitTimer) clearInterval(commitTimer);
+  const stream = video.srcObject;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  video.srcObject = null;
+  document.getElementById("btnStart").disabled = false;
+  document.getElementById("btnStop").disabled = true;
+  statusText.textContent = "정지됨.";
+});
+
+renderBars(); renderTotal();
+</script>
+</body>
+</html>

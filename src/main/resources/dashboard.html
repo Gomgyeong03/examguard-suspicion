@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ExamGuard 감독관 확인 화면 (합성 데이터 데모)</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--mute:#677285;--line:#e1e5ec;--acc:#2456d6;--warn:#c25a00;--bad:#b3261e;--ok:#2f7d4f}
+@media (prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1b212b;--ink:#e8ecf3;--mute:#9aa6b8;--line:#2c3544;--acc:#7aa2ff;--warn:#ffb066;--bad:#ff8a80;--ok:#7fd3a0}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Noto Sans KR","Malgun Gothic",sans-serif}
+header{padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0 0 2px}h2{font-size:14px;margin:0 0 8px}
+.sub{color:var(--mute);font-size:12.5px}
+.banner{background:#fff4e0;color:#6b4200;border:1px solid #f0d49a;border-radius:8px;padding:8px 12px;margin:12px 20px 0;font-size:12.5px}
+@media (prefers-color-scheme:dark){.banner{background:#3a2b10;color:#ffd699;border-color:#6b4f1d}}
+main{display:grid;grid-template-columns:minmax(420px,1.25fr) minmax(320px,1fr);gap:14px;padding:14px 20px 28px}
+@media (max-width:980px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.col{display:flex;flex-direction:column;gap:14px}
+.ctrl{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+input[type=range]{flex:1;min-width:160px}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.legend{display:flex;gap:10px;font-size:12px;color:var(--mute);margin-top:6px;flex-wrap:wrap}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-2px}
+table{border-collapse:collapse;width:100%}td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left;font-size:13px}
+tr.row{cursor:pointer}tr.row:hover{background:rgba(120,140,200,.12)}tr.sel{background:rgba(36,86,214,.14)}
+.bar{height:8px;border-radius:4px;background:var(--line);position:relative;min-width:80px}.bar b{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
+.tag{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;border:1px solid var(--line)}
+.t-hi{color:var(--bad);border-color:var(--bad)}.t-mid{color:var(--warn);border-color:var(--warn)}.t-ok{color:var(--ok);border-color:var(--ok)}
+.act button{margin-right:6px;margin-top:6px}
+.mono{font-variant-numeric:tabular-nums}
+.ev{max-height:190px;overflow:auto;font-size:12.5px}.ev div{padding:2px 0;border-bottom:1px dashed var(--line)}
+.small{font-size:12px;color:var(--mute)}
+svg text{fill:var(--mute);font-size:10px}
+#leakimg{image-rendering:auto;max-width:100%;border:1px solid var(--line);border-radius:6px}
+</style></head><body>
+<header><h1>ExamGuard 감독관 확인 화면</h1>
+<div class="sub">BLE 신호 · 웹캠 신호 · 행동 로그를 합친 "확인 우선순위"입니다. 자동으로 부정행위를 판정하지 않으며, 최종 판단은 감독관이 합니다.</div></header>
+<div class="banner"><b>데모 안내:</b> 이 화면의 모든 데이터는 가정값으로 만든 합성 시험(응시자 300명)입니다. 점수는 확률이 아니라 상대 순위용 로그우도비(LLR)이고, 신호 세기 가정은 실측 검증 전입니다. 실제 부정행위자를 가려낸다는 뜻이 아닙니다.</div>
+<main>
+<div class="col">
+ <div class="card">
+  <h2>좌석 배치와 시험 경과</h2>
+  <div class="ctrl"><span class="small">경과</span><input id="sl" type="range" min="0" max="17" value="17"><b id="tl" class="mono"></b>
+   <button id="truth">정답 공개(데모)</button></div>
+  <svg id="map" width="100%" viewBox="0 0 700 540" style="margin-top:8px"></svg>
+  <div class="legend"><span><i style="background:#e6e9ef"></i>정상 범위</span><span><i style="background:#ffd98a"></i>주의 (LLR>0)</span><span><i style="background:#ff9a4d"></i>확인 권장 (LLR>3)</span><span><i style="background:#d6342b"></i>우선 확인 (LLR>6)</span><span>굵은 테두리: 감독관이 처리한 응시자</span></div>
+ </div>
+ <div class="card"><h2>확인 우선순위 (상위 12명)</h2><table id="rank"></table></div>
+</div>
+<div class="col">
+ <div class="card" id="detail"><h2>응시자 상세</h2><div class="small">좌석이나 순위 행을 눌러 근거를 확인하세요.</div></div>
+ <div class="card"><h2>유출 사진 추적 (줄 위치 워터마크)</h2>
+  <div style="display:flex;gap:12px;flex-wrap:wrap"><img id="leakimg" alt="유출 사진 모의 촬영본" width="200"><div id="leaktxt" style="flex:1;min-width:200px"></div></div></div>
+</div></main>
+<script>
+const D=__DATA__;
+const S=D.students,R=D.rows,C=D.cols,NS=D.snaps.length;
+let cur=NS-1,sel=null,reveal=false,done={};
+const $=id=>document.getElementById(id);
+const col=v=>v>6?'#d6342b':v>3?'#ff9a4d':v>0?'#ffd98a':'#e6e9ef';
+const band=v=>v>3?['우선 확인','t-hi']:v>0?['주의','t-mid']:['정상 범위','t-ok'];
+const lab=s=>'S-'+s.id+' ('+(s.seat[0]+1)+'행 '+(s.seat[1]+1)+'열)';
+function sc(s,k){return s.llr[k]}
+function drawMap(){let h='';const cw=32,ch=28;
+ for(let i=0;i<S.length;i++){const s=S[i],x=20+s.seat[1]*cw,y=14+s.seat[0]*ch;
+  const st=done[i];const sw=i===sel?3:st?2.5:0.5;const stroke=i===sel?'#2456d6':st?'#222':'#9aa3b2';
+  h+=`<g data-i="${i}" style="cursor:pointer"><rect x="${x}" y="${y}" width="${cw-4}" height="${ch-4}" rx="4" fill="${col(sc(s,cur))}" stroke="${stroke}" stroke-width="${sw}"/>`;
+  if(reveal&&s.cheat)h+=`<text x="${x+(cw-4)/2}" y="${y+16}" text-anchor="middle" style="fill:#111;font-size:12px;font-weight:700">★</text>`;
+  if(st)h+=`<text x="${x+(cw-4)/2}" y="${y+16}" text-anchor="middle" style="fill:#111;font-size:11px">${st==='confirm'?'확':st==='clear'?'정':'보'}</text>`;
+  h+='</g>';}
+ $('map').innerHTML=h;
+ $('map').querySelectorAll('g').forEach(g=>g.onclick=()=>pick(+g.dataset.i));}
+function drawRank(){const idx=S.map((s,i)=>i).sort((a,b)=>sc(S[b],cur)-sc(S[a],cur)).slice(0,12);
+ let h='<tr><th>#</th><th>응시자</th><th>점수(LLR)</th><th></th><th>상태</th></tr>';
+ idx.forEach((i,r)=>{const s=S[i],v=sc(s,cur),b=band(v);const w=Math.max(2,Math.min(100,(v+6)/16*100));
+  h+=`<tr class="row ${i===sel?'sel':''}" data-i="${i}"><td>${r+1}</td><td>${lab(s)}${reveal&&s.cheat?' ★':''}</td><td class="mono">${v.toFixed(1)}</td><td><div class="bar"><b style="width:${w}%;background:${col(v)}"></b></div></td><td><span class="tag ${b[1]}">${b[0]}</span>${done[i]?' <span class="small">'+({confirm:'현장 확인',clear:'이상 없음',keep:'증거 보존'}[done[i]])+'</span>':''}</td></tr>`});
+ $('rank').innerHTML=h;$('rank').querySelectorAll('tr.row').forEach(t=>t.onclick=()=>pick(+t.dataset.i));}
+function spark(s){const W=300,H=70,P=14;const xs=k=>P+k*(W-2*P)/(NS-1);const lo=-8,hi=10;const ys=v=>H-8-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(H-16);
+ let p='M';s.llr.forEach((v,k)=>{p+=(k?'L':'')+xs(k).toFixed(1)+' '+ys(v).toFixed(1)});
+ return `<svg viewBox="0 0 ${W} ${H}" width="100%"><line x1="${P}" x2="${W-P}" y1="${ys(0)}" y2="${ys(0)}" stroke="#c9a" stroke-dasharray="3 3"/><text x="${W-P}" y="${ys(0)-3}" text-anchor="end">LLR 0</text><path d="${p}" fill="none" stroke="#2456d6" stroke-width="2"/><circle cx="${xs(cur)}" cy="${ys(s.llr[cur])}" r="4" fill="#2456d6"/><text x="${P}" y="${H-1}">0분</text><text x="${W-P}" y="${H-1}" text-anchor="end">90분</text></svg>`;}
+function detail(){if(sel===null)return;const s=S[sel],v=sc(s,cur),b=band(v),parts=s.parts[cur],T=D.snaps[cur];
+ let bars='';D.types.forEach((n,q)=>{const x=parts[q];if(Math.abs(x)<0.05)return;const w=Math.min(100,Math.abs(x)/8*100);
+  bars+=`<div style="display:flex;align-items:center;gap:8px;margin:2px 0"><span style="width:150px;font-size:12.5px">${n}</span><div class="bar" style="flex:1"><b style="width:${w}%;background:${x>0?'#d6342b':'#2f7d4f'}"></b></div><span class="mono" style="width:44px;text-align:right">${x>0?'+':''}${x.toFixed(1)}</span></div>`});
+ let ev='';s.ev.filter(e=>e[0]<=T).forEach(e=>{const ti=D.keys.indexOf(e[1]);const nm=ti>=0?D.types[ti]:e[1];ev+=`<div><span class="mono">${e[0]}분</span> · ${nm} <span class="small">(기여 +${e[3].toFixed(1)}${e[1]==='BLE'?', 좌석 귀속 확률 '+Math.round(e[2]*100)+'%':''})</span></div>`});
+ if(!ev)ev='<div class="small">두드러진 개별 사건 없음</div>';
+ $('detail').innerHTML=`<h2>${lab(s)} <span class="tag ${b[1]}">${b[0]}</span>${reveal?(s.cheat?' <span class="tag t-hi">데모 정답: 부정행위자</span>':' <span class="tag t-ok">데모 정답: 정상</span>'):''}</h2>
+ <div class="small">경과 ${T}분 기준 · 점수 <b class="mono">${v.toFixed(1)}</b> (LLR, 확률 아님)</div>${spark(s)}
+ <div style="margin:6px 0 2px"><b>점수 구성</b> <span class="small">(상한 적용 후, 빨강=의심 방향)</span></div>${bars}
+ <div style="margin:8px 0 2px"><b>근거 사건</b> <span class="small">(유형별로 기여가 큰 최대 12건, 시간순)</span></div><div class="ev">${ev}</div>
+ <div class="act"><button data-a="confirm">현장 확인 필요</button><button data-a="clear">이상 없음</button><button data-a="keep">증거 보존·사후 조사</button><button data-a="undo">처리 취소</button></div>
+ <div class="small" style="margin-top:6px">이 화면은 판정을 내리지 않습니다. 버튼은 감독관의 처리 기록만 남깁니다(데모에서는 브라우저 메모리에만 저장).</div>`;
+ $('detail').querySelectorAll('button').forEach(bt=>bt.onclick=()=>{if(bt.dataset.a==='undo')delete done[sel];else done[sel]=bt.dataset.a;render()});}
+function leak(){const L=D.leak;$('leakimg').src=L.img;
+ const t=L.cand[0],t2=L.cand[1];const st=S[t.s];
+ $('leaktxt').innerHTML=`<div class="small">촬영 모의: ${L.lines}줄 사진, 배율 ${L.scale}(촬영px/화면px), 줄 이동 ${L.shift}px</div>
+ <div style="margin-top:6px"><b>복호 결과</b>: <b>S-${1000+t.s}</b> <span class="mono">(z=${t.z.toFixed(1)}, 2위 z=${t2.z.toFixed(1)})</span></div>
+ <div class="small">z가 약 3.3 이상이고 2위와 차이가 0.8 이상이면 단일 후보로 봅니다. 그 밖에는 후보 여러 명으로 표시합니다.</div>
+ <div style="margin-top:6px"><button id="goleak">해당 응시자 보기</button></div>
+ <div class="small" style="margin-top:6px">워터마크는 "누가 유출했나"의 증거이고, 위 점수 시스템과는 독립입니다. 복호 정렬에는 문항 원문과 보이는 줄 범위가 필요합니다.</div>`;
+ $('goleak').onclick=()=>pick(t.s);}
+function pick(i){sel=i;render()}
+function render(){$('tl').textContent=D.snaps[cur]+'분';drawMap();drawRank();detail();}
+$('sl').oninput=e=>{cur=+e.target.value;render()};
+$('truth').onclick=e=>{reveal=!reveal;e.target.classList.toggle('on',reveal);render()};
+leak();render();
+</script></body></html>
