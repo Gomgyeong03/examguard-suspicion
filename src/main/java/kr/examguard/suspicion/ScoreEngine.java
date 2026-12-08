@@ -38,9 +38,14 @@ public final class ScoreEngine {
         if (!cfg.enabled[k]) return;
         double p1 = cfg.p1[k], p0 = cfg.p0[k];
         if (cfg.contextAdjust && Boolean.TRUE.equals(glasses[s])) p0 = Math.min(0.9, p0 * cfg.p0GlassesMult[k]);
-        double d = x * Math.log(p1 / p0) + (1 - x) * Math.log((1 - p1) / (1 - p0));
+        double d = llr(x, p1, p0);
         raw[s][k] += d;
         if (x >= 0.3 && d > 0) evidence.add(new Evidence(s, t, ty.name(), x, d));
+    }
+
+    /** 창 하나의 로그우도비. 실시간 시연({@link LiveScore})도 같은 식을 쓴다. */
+    static double llr(double x, double p1, double p0) {
+        return x * Math.log(p1 / p0) + (1 - x) * Math.log((1 - p1) / (1 - p0));
     }
 
     /** 문항 응답 1건. b: 문항 난이도(라쉬 모형, 사전 보정 가정). */

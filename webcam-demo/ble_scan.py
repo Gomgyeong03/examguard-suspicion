@@ -1,41 +1,21 @@
-"""시연 페이지 서버 + 실제 BLE 광고 스캔. 실행: python ble_scan.py  (필요: pip install bleak)
+"""실제 BLE 광고를 읽어 Java 시연 서버(DemoServer)로 보낸다. 실행: python ble_scan.py  (필요: pip install bleak)
 
-주변 기기 정보는 메모리에만 두고 저장하지 않으며, 127.0.0.1에서만 접속할 수 있다.
+Java 기본 기능에는 BLE가 없어 이 부분만 Python이다. 주변 기기 정보는 저장하지 않고 이 컴퓨터의 서버에만 보낸다.
 """
 import asyncio
-import functools
 import json
-import math
 import sys
 import threading
 import time
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+import urllib.request
 
 from bleak import BleakScanner
 
-PORT = 8787
+SERVER = "http://127.0.0.1:8787/ble"
 KEEP_SEC = 10
 seen = {}  # address -> dict
 lock = threading.Lock()
 scan_error = None
-LIVE_KEEP_SEC = 90  # 백그라운드 탭은 전송이 1분까지 늦어질 수 있다
-live = None  # (수신 시각, 웹캠 시연 페이지가 보낸 좌석 점수)
-DASHBOARD = Path(__file__).parent.parent / "results" / "supervisor_dashboard.html"
-
-
-def set_live(data):
-    global live
-    seat, total = data["seat"], data["total"]
-    if not (type(seat) is int and 0 <= seat < 300 and math.isfinite(total)):
-        raise ValueError("bad seat/total")
-    live = (time.monotonic(), data)
-
-
-def get_live():
-    if not live or time.monotonic() - live[0] > LIVE_KEEP_SEC:
-        return {"live": None}
-    return {"live": live[1], "age": round(time.monotonic() - live[0])}
 
 
 def on_adv(device, adv):
@@ -62,47 +42,20 @@ def snapshot():
     return {"error": scan_error, "devices": sorted(devices, key=lambda d: -d["rssi"])}
 
 
-class Handler(SimpleHTTPRequestHandler):
-    def local_host(self):
-        # DNS rebinding으로 다른 사이트가 접근하지 못하게 Host를 확인한다
-        return self.headers.get("Host") in (f"localhost:{PORT}", f"127.0.0.1:{PORT}")
-
-    def do_GET(self):
-        if not self.local_host():
-            return self.send_error(403)
-        if self.path == "/ble":
-            return self.reply(json.dumps(snapshot()).encode(), "application/json")
-        if self.path == "/live":
-            return self.reply(json.dumps(get_live()).encode(), "application/json")
-        if self.path == "/dashboard" and DASHBOARD.is_file():
-            return self.reply(DASHBOARD.read_bytes(), "text/html; charset=utf-8")
-        return super().do_GET()
-
-    def do_POST(self):
-        # JSON 타입을 요구하면 다른 사이트의 요청은 preflight에서 막힌다
-        if not self.local_host() or self.headers.get("Content-Type") != "application/json":
-            return self.send_error(403)
-        if self.path != "/live":
-            return self.send_error(404)
+def send_forever():
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 로컬 요청은 프록시를 거치지 않는다
+    connected = None
+    while True:
         try:
-            size = int(self.headers["Content-Length"])
-            if not 0 < size <= 20000:
-                raise ValueError("size")
-            set_live(json.loads(self.rfile.read(size)))
-        except (KeyError, TypeError, ValueError):
-            return self.send_error(400)
-        self.reply(b"{}", "application/json")
-
-    def reply(self, body, content_type):
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
+            body = json.dumps(snapshot()).encode()
+            opener.open(urllib.request.Request(SERVER, body, {"Content-Type": "application/json"}), timeout=3).close()
+            ok = True
+        except OSError:
+            ok = False
+        if ok != connected:
+            print("서버에 전송 중" if ok else "서버를 기다리는 중 (DemoServer를 켜세요)", flush=True)
+            connected = ok
+        time.sleep(1)
 
 
 async def scan():
@@ -132,14 +85,6 @@ def self_check():
     assert d["name"] == "x" and d["companies"] == ["0x004C"] and "t" not in d
     seen["AA"]["t"] -= KEEP_SEC + 1
     assert snapshot()["devices"] == []
-    set_live({"seat": 4, "total": 1.5})
-    assert get_live()["live"]["seat"] == 4
-    for bad in ({"seat": 300, "total": 0}, {"seat": "4", "total": 0}, {"seat": 1, "total": float("nan")}):
-        try:
-            set_live(bad)
-            raise AssertionError(bad)
-        except ValueError:
-            pass
     print("self-check OK")
 
 
@@ -147,10 +92,7 @@ if __name__ == "__main__":
     if "--check" in sys.argv:
         self_check()
         sys.exit()
-    handler = functools.partial(Handler, directory=str(Path(__file__).parent))
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"http://localhost:{PORT}/  (Ctrl+C로 종료)", flush=True)
+    threading.Thread(target=send_forever, daemon=True).start()
     try:
         asyncio.run(scan())
     except KeyboardInterrupt:

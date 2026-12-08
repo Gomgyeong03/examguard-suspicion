@@ -118,7 +118,7 @@ function render(){$('tl').textContent=D.snaps[cur]+'분';drawMap();drawRank();de
 $('sl').oninput=e=>{cur=+e.target.value;render()};
 $('truth').onclick=e=>{reveal=!reveal;e.target.classList.toggle('on',reveal);render()};
 leak();render();
-// python ble_scan.py 의 /dashboard 로 열었을 때만 웹캠 시연 값을 받는다
+// DemoServer 의 /dashboard 로 열었을 때만 웹캠 시연 값을 받는다
 let lastLive='';
 async function pollLive(){
  try{const r=await (await fetch('/live',{cache:'no-store'})).json();

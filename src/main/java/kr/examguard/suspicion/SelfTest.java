@@ -47,8 +47,24 @@ public final class SelfTest {
             if (d.best() == stu && d.z() > 3.3) ok++;
         }
         check("워터마크: 잡음 없는 24줄 사진 10/10 복호", ok == 10);
+
+        var G = LiveScore.Signal.GAZE; var T = LiveScore.Signal.TOUCH; var M = LiveScore.Signal.MULTI;
+        check("실시간: 관측이 없으면 -3.89 유지", live(set(), set(), set()).equals("-3.89 -3.89 -3.89"));
+        check("실시간: 고개 이탈만 반복하면 4번째에 주의", live(set(G), set(G), set(G), set(G)).equals("-3.20 -2.16 -0.77 0.11"));
+        check("실시간: 손 접촉 반복 가중", live(set(T), set(T), set(T)).equals("-1.37 2.42 3.11"));
+        check("실시간: 얼굴 2개는 상한에서 멈춤", live(set(M), set(M), set(M)).equals("-0.61 2.11 2.11"));
+        check("실시간: 두 행동이 겹쳐 반복되면 우선 확인", live(set(T, G), set(T, G), set(T, G)).equals("-0.67 4.16 6.23"));
         System.out.println(n - fails + "/" + n + " 통과");
         if (fails > 0) System.exit(1);
+    }
+    static java.util.Set<LiveScore.Signal> set(LiveScore.Signal... s) { return java.util.Set.of(s); }
+    /** 창을 차례로 넣었을 때의 점수 나열. */
+    @SafeVarargs
+    static String live(java.util.Set<LiveScore.Signal>... windows) {
+        LiveScore score = new LiveScore();
+        var out = new java.util.StringJoiner(" ");
+        for (var w : windows) { score.window(w); out.add(String.format(java.util.Locale.US, "%.2f", score.total())); }
+        return out.toString();
     }
     static double[] nan(int n) { double[] x = new double[n]; java.util.Arrays.fill(x, Double.NaN); return x; }
 }

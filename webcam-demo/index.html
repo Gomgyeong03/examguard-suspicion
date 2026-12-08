@@ -56,7 +56,7 @@
   <h1>ExamGuard — 웹캠 실시간 시연 (프로토타입)</h1>
   <div class="banner">
     ⚠️ handoff.md 1번 항목 구현: 고개 이탈 / 손-얼굴 접촉 / 자리 이탈(얼굴·어깨 모두 안 보임) / 얼굴 2개 이상 감지 + 모의 BLE 버튼.
-    점수식은 ScoreEngine.java를 바탕으로 하되, 시연용으로 감점 바닥(0)·반복 가중치·상향된 상한을 적용했습니다. 모든 신호 확률(p1,p0)·상한값은 가정값이며 실측 전입니다 — 자동 판정이 아니라 감독관 확인용 순위입니다.
+    점수는 Java 서버가 ScoreEngine의 우도비 식으로 계산하며, 시연용으로 감점 바닥(0)·반복 가중치·상향된 상한을 적용했습니다. 모든 신호 확률(p1,p0)·상한값은 가정값이며 실측 전입니다 — 자동 판정이 아니라 감독관 확인용 순위입니다.
     카메라 영상은 서버로 전송되지 않고 이 브라우저 안에서만 처리됩니다.
   </div>
 </header>
@@ -135,105 +135,42 @@ const MP_VERSION = "0.10.14";
 const { FaceLandmarker, HandLandmarker, PoseLandmarker, FilesetResolver } =
   await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`);
 
-// ---- 점수식: ScoreEngine.java의 로그우도비를 쓰되, 시연용으로 아래를 다르게 했다 ----
-//  1) 신호별 점수는 0 아래로 내려가지 않는다(안 잡힌 신호가 감점을 쌓지 않음)
-//  2) 웹캠 행동이 최근 창에서 반복되면 가중치를 곱한다
-//  3) 상한을 올렸다. 모든 값은 실측 전 가정값이다.
-const PRIOR = 0.02;
-const GROUP_CAPS = { CAM: 11, BLE: Infinity };
-const REPEAT = { windows: 5, step: 0.5, max: 2 };  // 최근 5개 창 중 n번째 발생이면 ×(1+0.5(n-1)), 최대 ×2
-const SIGNALS = {
-  GAZE:  { label:"고개 이탈(시선)",           p1:0.20, p0:0.10,  cap:4, group:"CAM", note:"ScoreEngine.GAZE 값" },
-  TOUCH: { label:"손-얼굴 접촉",              p1:0.10, p0:0.008, cap:7, group:"CAM", note:"ScoreEngine.TEMPLE 값, 상한 상향" },
-  SEAT:  { label:"자리 이탈(얼굴·어깨 없음)", p1:0.15, p0:0.02,  cap:6, group:"CAM", note:"가정값(미검증)" },
-  MULTI: { label:"얼굴 2개 이상 감지",        p1:0.08, p0:0.003, cap:6, group:"CAM", note:"가정값(미검증)" },
-  BLE:   { label:"BLE 글래스 광고(모의)",     p1:0.50, p0:0.010, cap:6, group:"BLE", note:"ScoreEngine.BLE 값, 반복 가중 없음" },
-};
-const raw = Object.fromEntries(Object.keys(SIGNALS).map(k => [k, 0]));
-const history = Object.fromEntries(Object.keys(SIGNALS).map(k => [k, []]));
-
-// 창 하나를 반영하고 { d: 더한 값, weight: 반복 가중치 }를 돌려준다
-function addWindow(k, x){
-  const s = SIGNALS[k];
-  history[k] = [...history[k], x].slice(-REPEAT.windows);
-  const n = history[k].filter(v => v).length;
-  const weight = x && s.group === "CAM" ? Math.min(REPEAT.max, 1 + REPEAT.step*(n-1)) : 1;
-  const d = delta(x, s.p1, s.p0) * weight;
-  raw[k] = clip(raw[k] + d, 0, s.cap);
-  return { d, weight };
+// ---- 점수는 Java 서버(DemoServer → LiveScore)가 계산한다. 여기서는 결과를 그리기만 한다 ----
+async function api(path){
+  const res = await fetch(path, { method:"POST", headers:{ "Content-Type":"application/json" } });
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
 }
-// 화면의 상태 구간은 감독관 화면 범례와 같다
-const bandOf = v => v > 6 ? "우선 확인" : v > 3 ? "확인 권장" : v > 0 ? "주의" : "정상 범위";
-
-function clip(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
-function delta(x, p1, p0){ return x*Math.log(p1/p0) + (1-x)*Math.log((1-p1)/(1-p0)); }
-function sigmoid(z){ return 1/(1+Math.exp(-z)); }
-
-function computeScore(){
-  const capped = {};
-  for (const k in SIGNALS) capped[k] = raw[k];
-  const groupSum = {};
-  for (const k in SIGNALS){ const g = SIGNALS[k].group; groupSum[g] = (groupSum[g]||0) + capped[k]; }
-  for (const g in groupSum){
-    const cap = GROUP_CAPS[g];
-    if (isFinite(cap) && groupSum[g] > cap && groupSum[g] > 0){
-      const f = cap / groupSum[g];
-      for (const k in SIGNALS) if (SIGNALS[k].group === g) capped[k] *= f;
-    }
-  }
-  let total = Math.log(PRIOR/(1-PRIOR));
-  for (const k in capped) total += capped[k];
-  return { total, prob: sigmoid(total), capped };
-}
-
-// ---- UI 초기 구성 ----
 const barsEl = document.getElementById("bars");
-const barEls = {};
-for (const k in SIGNALS){
-  const s = SIGNALS[k];
-  const row = document.createElement("div"); row.className = "sig-row";
-  row.innerHTML = `<div class="label"><span>${s.label}</span><span id="val_${k}">0.00</span></div>
-    <div class="track"><div class="zero" id="zero_${k}"></div><div class="fill" id="fill_${k}"></div></div>`;
-  barsEl.appendChild(row);
-  barEls[k] = { fill: row.querySelector(`#fill_${k}`), zero: row.querySelector(`#zero_${k}`), val: row.querySelector(`#val_${k}`) };
-}
-const assumeTable = document.getElementById("assumeTable");
-assumeTable.innerHTML = "<tr><th>신호</th><th>p1</th><th>p0</th><th>상한</th><th>비고</th></tr>" +
-  Object.entries(SIGNALS).map(([k,s]) =>
-    `<tr><td>${s.label}</td><td>${s.p1}</td><td>${s.p0}</td><td>${s.cap}</td><td class="assume">${s.note}</td></tr>`
-  ).join("");
-
-function renderBars(){
-  const { capped } = computeScore();
-  for (const k in SIGNALS){
-    const s = SIGNALS[k];
-    const el = barEls[k];
-    const isCapped = raw[k] >= s.cap;
-    el.zero.style.left = el.fill.style.left = "0%";
-    el.fill.style.width = (raw[k]/s.cap)*100 + "%";
-    el.fill.className = "fill" + (isCapped?" capped":"");
-    el.val.textContent = `${raw[k].toFixed(2)} / ${s.cap}${isCapped?" (상한 도달)":""}`;
-  }
-}
-
-function renderTotal(){
-  const { total } = computeScore();
-  const p = document.getElementById("probText");
-  p.textContent = bandOf(total);
-  p.className = "prob " + (total <= 0 ? "low" : total <= 6 ? "mid" : "high");
-  document.getElementById("llrText").textContent = total.toFixed(2);
-}
-
 const evidenceBody = document.getElementById("evidenceBody");
-let liveEvents = [];
-function logEvidence(key, x, d, weight){
-  const label = SIGNALS[key].label + (weight > 1 ? ` (반복 ×${weight})` : "");
-  const tr = document.createElement("tr");
-  const t = new Date().toLocaleTimeString("ko-KR", { hour12:false });
-  tr.innerHTML = `<td>${t}</td><td>${label}</td><td>${x}</td><td>+${d.toFixed(2)}</td>`;
-  evidenceBody.prepend(tr);
-  liveEvents = [[t, label, d], ...liveEvents].slice(0, 12);
-  while (evidenceBody.rows.length > 300) evidenceBody.deleteRow(-1);
+let barEls = null;
+
+function render(state){
+  if (!barEls){
+    barEls = state.signals.map(s => {
+      const row = document.createElement("div"); row.className = "sig-row";
+      row.innerHTML = `<div class="label"><span>${s.label}</span><span class="val"></span></div><div class="track"><div class="fill"></div></div>`;
+      barsEl.appendChild(row);
+      return { fill: row.querySelector(".fill"), val: row.querySelector(".val") };
+    });
+    document.getElementById("assumeTable").innerHTML = "<tr><th>신호</th><th>p1</th><th>p0</th><th>상한</th><th>비고</th></tr>" +
+      state.signals.map(s => `<tr><td>${s.label}</td><td>${s.p1}</td><td>${s.p0}</td><td>${s.cap}</td><td class="assume">${s.note}</td></tr>`).join("");
+  }
+  state.signals.forEach((s,i) => {
+    const capped = s.raw >= s.cap;
+    barEls[i].fill.style.left = "0%";
+    barEls[i].fill.style.width = (s.raw/s.cap)*100 + "%";
+    barEls[i].fill.className = "fill" + (capped ? " capped" : "");
+    barEls[i].val.textContent = `${s.value.toFixed(2)} / ${s.cap}${capped ? " (상한 도달)" : ""}`;
+  });
+  const p = document.getElementById("probText");
+  p.textContent = state.band;
+  p.className = "prob " + (state.total <= 0 ? "low" : state.total <= 6 ? "mid" : "high");
+  document.getElementById("llrText").textContent = state.total.toFixed(2);
+  evidenceBody.innerHTML = state.events.map(([t,label,d]) => `<tr><td>${t}</td><td>${label}</td><td>1</td><td>+${d.toFixed(2)}</td></tr>`).join("");
+}
+function serverDown(){
+  document.getElementById("statusText").textContent = "점수 서버에 연결할 수 없습니다. java -cp out kr.examguard.suspicion.DemoServer 를 실행하세요.";
 }
 
 // ---- 창(윈도) 집계 ----
@@ -250,15 +187,12 @@ function clearWindow(){
   gazeAwayMs = touchMs = noFaceMs = multiMs = 0;
 }
 
-function commitWindow(){
-  for (const k in SIGNALS){
-    const x = k === "BLE" ? (bleOn || windowFlags.BLE ? 1 : 0) : (windowFlags[k] ? 1 : 0);
-    const { d, weight } = addWindow(k, x);
-    if (x >= 0.3 && d > 0) logEvidence(k, x, d, weight);
-  }
+async function commitWindow(){
+  const seen = { ...windowFlags, BLE: bleOn || windowFlags.BLE };
   clearWindow();
   windowEndAt = performance.now() + currentWindowMs;
-  renderBars(); renderTotal();
+  try { render(await api("/window?" + ["GAZE","TOUCH","SEAT","MULTI","BLE"].map(k => `${k}=${seen[k] ? 1 : 0}`).join("&"))); }
+  catch { serverDown(); }
 }
 
 function restartWindowTimer(ms){
@@ -279,13 +213,11 @@ document.getElementById("btnBle").addEventListener("click", () => {
   b.textContent = "모의 BLE 글래스 광고: " + (bleOn ? "켜짐" : "꺼짐");
   b.classList.toggle("on", bleOn);
 });
-document.getElementById("btnReset").addEventListener("click", () => {
-  for (const k in raw){ raw[k] = 0; history[k] = []; }
-  evidenceBody.innerHTML = "";
-  liveEvents = [];
+async function resetScore(){
   clearWindow();
-  renderBars(); renderTotal();
-});
+  try { render(await api("/reset")); } catch { serverDown(); }
+}
+document.getElementById("btnReset").addEventListener("click", resetScore);
 
 // ---- 감독관 화면 연동 (좌석 번호 1~300, 20열) ----
 const seatNo = document.getElementById("seatNo");
@@ -293,17 +225,13 @@ async function pushLive(){
   const n = Number(seatNo.value), ok = Number.isInteger(n) && n >= 1 && n <= 300;
   const info = document.getElementById("seatInfo");
   if (!ok){ info.textContent = "1~300 사이 번호를 입력하세요"; return; }
-  const { total, capped } = computeScore();
   const where = `S-${999+n} (${Math.floor((n-1)/20)+1}행 ${(n-1)%20+1}열)`;
-  try {
-    const res = await fetch("/live", { method:"POST", headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ seat:n-1, total, parts:Object.keys(SIGNALS).map(k => [SIGNALS[k].label, capped[k]]), events:liveEvents }) });
-    info.textContent = res.ok ? `→ ${where} 전송 중` : `${where} · 연동 불가`;
-  } catch { info.textContent = `${where} · 연동 불가 (python ble_scan.py 필요)`; }
+  try { await api("/seat?n=" + n); info.textContent = `→ ${where} 전송 중`; }
+  catch { info.textContent = `${where} · 연동 불가 (Java 서버 필요)`; }
 }
 setInterval(pushLive, 1000);
 
-// ---- 실제 BLE (ble_scan.py가 /ble 로 주변 광고 목록을 준다) ----
+// ---- 실제 BLE (ble_scan.py가 보낸 주변 광고 목록을 서버가 /ble 로 준다) ----
 const bleTarget = document.getElementById("bleTarget");
 const bleStatus = document.getElementById("bleStatus");
 async function pollBle(){
@@ -324,9 +252,9 @@ async function pollBle(){
     }
     const hit = devices.find(d => keyOf(d) === bleTarget.value && d.age <= 2 && d.rssi >= Number(document.getElementById("bleMinRssi").value));
     if (hit) setFlag("BLE");
-    bleStatus.textContent = error ? "BLE 스캔 오류: " + error : `주변 ${devices.length}개` + (hit ? ` · 대상 ${hit.rssi} dBm` : bleTarget.value ? " · 대상 안 잡힘" : "");
+    bleStatus.textContent = error ? "실제 BLE: " + error : `주변 ${devices.length}개` + (hit ? ` · 대상 ${hit.rssi} dBm` : bleTarget.value ? " · 대상 안 잡힘" : "");
   } catch {
-    bleStatus.textContent = "실제 BLE: python ble_scan.py 로 켜야 사용 가능";
+    bleStatus.textContent = "실제 BLE: 서버에 연결할 수 없습니다";
   }
   setTimeout(pollBle, 1000);
 }
@@ -515,7 +443,6 @@ btnStart.addEventListener("click", async () => {
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
     running = true; lastFrameTs = 0;
     restartWindowTimer(Number(document.getElementById("windowSel").value));
-    renderBars(); renderTotal();
     rafId = requestAnimationFrame(loop);
     btnStop.disabled = false;
     sourceSel.disabled = true; videoFileInput.disabled = true;
@@ -547,7 +474,7 @@ for (const key of ["GAZE","TOUCH","SEAT","MULTI"]){
 }
 
 restartWindowTimer(Number(document.getElementById("windowSel").value));
-renderBars(); renderTotal();
+resetScore(); // 새로 열면 점수를 처음부터 시작한다
 </script>
 </body>
 </html>
