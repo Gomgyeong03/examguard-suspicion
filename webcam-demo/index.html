@@ -90,6 +90,13 @@
       <span id="badgeSEAT" class="badge">자리 이탈</span>
       <span id="badgeMULTI" class="badge">얼굴 2개 이상</span>
     </div>
+    <div class="manual-test" style="margin-top:10px;">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">카메라/영상 없이 점수식만 확인: 클릭하면 그 신호가 이번 창에 x=1로 기록됨</div>
+      <button id="manGAZE">고개 이탈 발생</button>
+      <button id="manTOUCH">손-얼굴 접촉 발생</button>
+      <button id="manSEAT">자리 이탈 발생</button>
+      <button id="manMULTI">얼굴 2개 발생</button>
+    </div>
     <div class="timerline">다음 집계까지: <span id="timerText">-</span></div>
     <div id="statusText">카메라 시작을 누르면 모델을 불러옵니다 (최초 1회, 인터넷 필요).</div>
   </section>
@@ -442,6 +449,11 @@ document.getElementById("btnStop").addEventListener("click", () => {
   statusText.textContent = "정지됨.";
 });
 
+for (const key of ["GAZE","TOUCH","SEAT","MULTI"]){
+  document.getElementById("man"+key).addEventListener("click", () => setFlag(key));
+}
+
+restartWindowTimer(Number(document.getElementById("windowSel").value));
 renderBars(); renderTotal();
 </script>
 </body>
